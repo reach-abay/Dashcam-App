@@ -12,6 +12,8 @@ import androidx.activity.viewModels
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -58,6 +60,9 @@ internal fun liveCandidates(advertised: String) = listOf(
     "rtsp://$CAM_HOST/stream",
     "rtsp://$CAM_HOST/livestream",
     "rtsp://$CAM_HOST/av0_0",
+    "rtsp://$CAM_HOST:5000",
+    "rtsp://$CAM_HOST:5000/",
+    "rtsp://$CAM_HOST/liveRTSP/av4",
 ).distinct()
 
 @Composable
@@ -125,6 +130,8 @@ internal fun LiveScreen(vm: AppViewModel, ui: UiState) {
         if (status.startsWith("Connecting") && attempt < candidates.size) attempt++
     }
 
+    ui.diag?.let { DiagDialog(it) { vm.closeDiag() } }
+
     Column(Modifier.fillMaxSize().padding(if (fullscreen) 0.dp else 12.dp)) {
         Box(
             (if (fullscreen) Modifier.fillMaxWidth().weight(1f)
@@ -165,9 +172,30 @@ internal fun LiveScreen(vm: AppViewModel, ui: UiState) {
                     Icon(Icons.Filled.Refresh, null); Spacer(Modifier.width(6.dp)); Text("Reload")
                 }
             }
+            Spacer(Modifier.height(12.dp))
+            OutlinedButton(onClick = { vm.diagnose() }, modifier = Modifier.fillMaxWidth()) {
+                Icon(Icons.Filled.BugReport, null); Spacer(Modifier.width(6.dp)); Text("Diagnose live view")
+            }
             Spacer(Modifier.height(16.dp))
             ui.info?.let { Text("Firmware ${it.firmware} · ${it.cameras} cameras", color = Muted, fontSize = 12.sp) }
             workingUrl?.let { Text("Stream: $it", color = Muted, fontSize = 12.sp) }
         }
     }
+}
+
+@Composable
+internal fun DiagDialog(text: String, onClose: () -> Unit) {
+    val clip = androidx.compose.ui.platform.LocalClipboardManager.current
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("Live view diagnostics") },
+        text = {
+            Text(
+                text, fontSize = 11.sp, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                modifier = Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState()),
+            )
+        },
+        confirmButton = { TextButton(onClick = { clip.setText(androidx.compose.ui.text.AnnotatedString(text)) }) { Text("Copy") } },
+        dismissButton = { TextButton(onClick = onClose) { Text("Close") } },
+    )
 }

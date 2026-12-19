@@ -13,6 +13,9 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.TimeUnit
 import javax.net.SocketFactory
 
@@ -132,7 +135,7 @@ class CamApi(private val net: CamNetwork) {
                 out += CamFile(
                     path = f.getString("name"),
                     sizeKb = f.optLong("size"),
-                    createTime = f.optLong("createtime"),
+                    createTime = camTime(f),
                     type = f.optInt("type"),
                 )
             }
@@ -168,6 +171,67 @@ class CamApi(private val net: CamNetwork) {
     }
 
     suspend fun setParam(name: String, value: Int) { get("setparamvalue?param=$name&value=$value") }
+
+    /** Raw text of an /app/ call, for diagnostics. */
+    suspend fun raw(path: String): String = withContext(Dispatchers.IO) {
+        runCatching {
+            client().newCall(Request.Builder().url("$CAM_BASE/app/$path").build()).execute()
+                .use { "${it.code} ${it.body?.string().orEmpty().take(400)}" }
+        }.getOrElse { "ERR ${it.message}" }
+    }
+
+    /**
+     * Speaks RTSP by hand to see what the cam actually answers on each port and path.
+     * Used by the Diagnose button when live view won't open.
+     */
+    suspend fun rtspProbe(): String = withContext(Dispatchers.IO) {
+        val sb = StringBuilder()
+        sb.append("getmediainfo: ").append(raw("getmediainfo")).append("\n\n")
+        for (port in listOf(554, 5000, 8554, 8080)) {
+            val paths = listOf("", "/live", "/stream", "/liveRTSP/av4", "/av0_0", "/1", "/front", "/ch0")
+            for ((i, path) in paths.withIndex()) {
+                val url = "rtsp://$CAM_HOST:$port$path"
+                val verb = if (i == 0) "OPTIONS" else "DESCRIBE"
+                val reply = runCatching {
+                    net.socketFactory().createSocket().use { sock ->
+                        sock.connect(java.net.InetSocketAddress(CAM_HOST, port), 2000)
+                        sock.soTimeout = 2500
+                        sock.getOutputStream().write(
+                            "$verb $url RTSP/1.0\r\nCSeq: ${i + 1}\r\nAccept: application/sdp\r\nUser-Agent: CabCam\r\n\r\n".toByteArray()
+                        )
+                        val buf = ByteArray(1500)
+                        val n = sock.getInputStream().read(buf)
+                        if (n <= 0) "(no reply)" else String(buf, 0, n).lines().filter { it.isNotBlank() }.take(if (verb == "DESCRIBE") 12 else 3).joinToString(" | ")
+                    }
+                }.getOrElse { "ERR ${it.javaClass.simpleName}: ${it.message}" }
+                sb.append("$verb $url\n  → $reply\n")
+                // Port closed: no point trying other paths on it.
+                if (i == 0 && reply.startsWith("ERR")) break
+            }
+            sb.append('\n')
+        }
+        sb.toString()
+    }
+}
+
+/**
+ * The cam keeps its clock in local time but labels it as UTC, so "createtime" is off by
+ * the phone's UTC offset (5h30m in India). The text timestamp is the true wall-clock
+ * time, so read that, and fall back to correcting the number.
+ */
+private fun camTime(f: JSONObject): Long {
+    val str = f.optString("createtimestr").ifEmpty {
+        // or from the filename: 20261219_114206_f.ts
+        Regex("(\\d{8})_(\\d{6})").find(f.optString("name"))?.let { it.groupValues[1] + it.groupValues[2] }.orEmpty()
+    }
+    if (str.length == 14) {
+        runCatching {
+            val fmt = SimpleDateFormat("yyyyMMddHHmmss", Locale.US).apply { timeZone = TimeZone.getDefault() }
+            return fmt.parse(str)!!.time / 1000
+        }
+    }
+    val raw = f.optLong("createtime")
+    return raw - TimeZone.getDefault().getOffset(raw * 1000) / 1000
 }
 
 /** Pair front and rear clips recorded at (nearly) the same moment. */

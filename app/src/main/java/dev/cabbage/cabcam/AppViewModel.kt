@@ -28,6 +28,7 @@ data class UiState(
     val recording: Boolean = true,
     val rtspUrl: String = "rtsp://$CAM_HOST",
     val liveKey: Int = 0,      // bump to restart the live player
+    val diag: String? = null,  // live-view diagnostics report
 )
 
 class AppViewModel(app: Application) : AndroidViewModel(app) {
@@ -96,16 +97,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun loadClips(folder: String = _ui.value.folder) = viewModelScope.launch {
         _ui.update { it.copy(folder = folder, loadingClips = true) }
         try {
-            // A full card can hold thousands of files, so page through the list.
+            // A full card holds thousands of files and the cam caps how many it returns per
+            // request (often far fewer than asked), so keep paging until a page adds nothing new.
             val all = LinkedHashMap<String, CamFile>()
-            val chunk = 300
+            val chunk = 100
             var start = 0
-            while (start < 10_000) {
+            var pages = 0
+            while (pages++ < 200) {
                 val page = api.fileList(folder, start, start + chunk - 1)
                 val before = all.size
                 page.forEach { all[it.path] = it }
-                if (page.size < chunk || all.size == before) break
-                start += chunk
+                if (page.isEmpty() || all.size == before) break
+                start += page.size
                 _ui.update { it.copy(clips = pairClips(all.values.toList())) }
             }
             _ui.update { it.copy(clips = pairClips(all.values.toList()), loadingClips = false) }
@@ -160,6 +163,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         api.enterRecorder()
         _ui.update { it.copy(liveKey = it.liveKey + 1) }
     }
+
+    fun diagnose() = viewModelScope.launch {
+        _ui.update { it.copy(diag = "Probing the camera… (takes ~20s)") }
+        val r = api.rtspProbe()
+        _ui.update { it.copy(diag = r) }
+    }
+
+    fun closeDiag() = _ui.update { it.copy(diag = null) }
 
     fun dismissError() = _ui.update { it.copy(error = null) }
 

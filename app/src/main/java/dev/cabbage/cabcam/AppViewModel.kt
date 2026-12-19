@@ -21,6 +21,7 @@ data class UiState(
     val folders: List<String> = emptyList(),
     val folder: String = "loop",
     val clips: List<Clip> = emptyList(),
+    val clipSec: Int = 60,     // the cam's clip length, from settings
     val loadingClips: Boolean = false,
     val settings: List<Setting> = emptyList(),
     val cam: Int = 0,          // 0 front, 1 rear
@@ -95,8 +96,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun loadClips(folder: String = _ui.value.folder) = viewModelScope.launch {
         _ui.update { it.copy(folder = folder, loadingClips = true) }
         try {
-            val files = api.fileList(folder)
-            _ui.update { it.copy(clips = pairClips(files), loadingClips = false) }
+            // A full card can hold thousands of files, so page through the list.
+            val all = LinkedHashMap<String, CamFile>()
+            val chunk = 300
+            var start = 0
+            while (start < 10_000) {
+                val page = api.fileList(folder, start, start + chunk - 1)
+                val before = all.size
+                page.forEach { all[it.path] = it }
+                if (page.size < chunk || all.size == before) break
+                start += chunk
+                _ui.update { it.copy(clips = pairClips(all.values.toList())) }
+            }
+            _ui.update { it.copy(clips = pairClips(all.values.toList()), loadingClips = false) }
         } catch (e: Exception) {
             _ui.update { it.copy(clips = emptyList(), loadingClips = false, error = e.message) }
         }
@@ -106,7 +118,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         runCatching { api.settings() }.onSuccess { s ->
             val cam = s.find { it.name == "switchcam" }?.current ?: _ui.value.cam
             val rec = s.find { it.name == "rec" }?.current?.let { it == 1 } ?: _ui.value.recording
-            _ui.update { it.copy(settings = s, cam = cam, recording = rec) }
+            val clipSec = s.find { it.name == "rec_split_duration" }?.let { st ->
+                st.items.getOrNull(st.index.indexOf(st.current))?.filter { it.isDigit() }?.toIntOrNull()?.times(60)
+            } ?: _ui.value.clipSec
+            _ui.update { it.copy(settings = s, cam = cam, recording = rec, clipSec = clipSec) }
         }
     }
 
@@ -116,6 +131,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             _ui.update { st ->
                 st.copy(settings = st.settings.map { if (it.name == name) it.copy(current = value) else it }, error = null)
             }
+            if (name == "rec_split_duration") loadSettings()
         } catch (e: Exception) {
             _ui.update { it.copy(error = "Couldn't change $name: ${e.message}") }
         }
